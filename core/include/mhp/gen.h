@@ -21,15 +21,19 @@ void mhp_gen_new_track_preset(mhp_project_t *proj, uint8_t track_id, uint32_t *r
 /* Clear a single track's pattern */
 void mhp_gen_clear_track(mhp_project_t *proj, uint8_t track_id);
 
-/* Auto-Jam step (called at bar boundaries when GLO Auto Mode is ON; starts from existing beat!) */
+/* Auto-Mix DJ arranger (called at bar boundaries when GLO Auto Mode is ON; starts from existing beat!) */
 typedef struct {
     uint32_t bar_count;
-    uint8_t  phase;          /* 0=groove, 1=build, 2=drop, 3=hook, 4=vary */
+    uint8_t  phase;          /* 0=GRV, 1=BLD, 2=DRP, 3=HOK, 4=SWP, 5=DUB, 6=VAR */
     uint8_t  saved_mutes[MHP_NUM_TRACKS];
     uint8_t  saved_flt_mix;
     uint8_t  saved_flt_cut;
+    uint8_t  saved_dly_mix;
+    uint8_t  saved_dly_fb;
     bool     has_snapshot;
 } mhp_autojam_t;
+
+const char *mhp_autojam_phase_short(uint8_t phase);
 
 void mhp_autojam_init(mhp_autojam_t *aj);
 void mhp_autojam_set_active(mhp_autojam_t *aj, mhp_project_t *proj, bool on);

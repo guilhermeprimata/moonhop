@@ -691,7 +691,13 @@ void mhp_gen_clear_track(mhp_project_t *proj, uint8_t track_id)
     }
 }
 
-/* ==================== AUTONOMOUS AUTO-JAM ARRANGER (6 GLO TAP) ==================== */
+/* ==================== AUTONOMOUS HIP-HOP DJ AUTO-MIX ARRANGER (6 GLO TAP) ==================== */
+
+const char *mhp_autojam_phase_short(uint8_t phase)
+{
+    static const char *k_ph[7] = { "GRV", "BLD", "DRP", "HOK", "SWP", "DUB", "VAR" };
+    return k_ph[phase % 7u];
+}
 
 void mhp_autojam_init(mhp_autojam_t *aj)
 {
@@ -704,7 +710,7 @@ void mhp_autojam_set_active(mhp_autojam_t *aj, mhp_project_t *proj, bool on)
     if (!aj || !proj) return;
     proj->auto_mode = on ? 1u : 0u;
     if (on) {
-        /* Preserve user's existing composition & mutes as the exact starting point! */
+        /* Preserve user's existing composition, mutes & FX as exact starting point! */
         aj->bar_count = 0u;
         aj->phase = 0u;
         for (uint8_t t = 0u; t < MHP_NUM_TRACKS; ++t) {
@@ -712,13 +718,17 @@ void mhp_autojam_set_active(mhp_autojam_t *aj, mhp_project_t *proj, bool on)
         }
         aj->saved_flt_mix = proj->fx.flt_mix;
         aj->saved_flt_cut = proj->fx.flt_cutoff;
+        aj->saved_dly_mix = proj->fx.dly_mix;
+        aj->saved_dly_fb  = proj->fx.dly_fb;
         aj->has_snapshot = true;
     } else if (aj->has_snapshot) {
         for (uint8_t t = 0u; t < MHP_NUM_TRACKS; ++t) {
             proj->tracks[t].mute = aj->saved_mutes[t];
         }
-        proj->fx.flt_mix = aj->saved_flt_mix;
+        proj->fx.flt_mix    = aj->saved_flt_mix;
         proj->fx.flt_cutoff = aj->saved_flt_cut;
+        proj->fx.dly_mix    = aj->saved_dly_mix;
+        proj->fx.dly_fb     = aj->saved_dly_fb;
         aj->has_snapshot = false;
     }
 }
@@ -729,46 +739,67 @@ void mhp_autojam_on_bar(mhp_autojam_t *aj, mhp_project_t *proj, uint32_t *rng)
     aj->bar_count++;
 
     float c = (float)proj->chaos * 0.01f;
-    uint32_t cycle = aj->bar_count & 7u; /* 8-bar Hip-Hop DJ phrasing cycle */
+    uint32_t cycle = aj->bar_count & 15u; /* 16-bar Hip-Hop DJ phrasing cycle */
 
-    /* Bar 0..2: Full groove from current beat */
-    if (cycle == 0u) {
-        aj->phase = 0u;
+    /* Restore clean FX & mutes on phrase downbeats */
+    if (cycle == 0u || cycle == 8u) {
+        aj->phase = (cycle == 0u) ? 0u : 3u; /* GRV / HOK */
         for (uint8_t t = 0u; t < MHP_NUM_TRACKS; ++t) proj->tracks[t].mute = 0u;
-        proj->fx.flt_cutoff = 50u;
-        if (aj->saved_flt_mix == 0u) proj->fx.flt_mix = 0u;
-    } else if (cycle == 3u) {
-        /* Bar 4: DJ Tension / Filter Build or Hi Drop-in */
-        aj->phase = 1u;
-        if (c > 0.25f) {
-            proj->fx.flt_mix = (uint8_t)(28u + (uint8_t)(c * 35.0f));
-            proj->fx.flt_cutoff = (mhp_rng_next(rng) & 1u) ? 34u : 64u;
-        }
-    } else if (cycle == 4u) {
-        /* Bar 5: Full Hook Drop + Subtle variation of one track */
-        aj->phase = 3u;
-        for (uint8_t t = 0u; t < MHP_NUM_TRACKS; ++t) proj->tracks[t].mute = 0u;
-        proj->fx.flt_cutoff = 50u;
-        proj->fx.flt_mix = aj->saved_flt_mix;
-        if (mhp_rng_unif(rng) < 0.35f + 0.55f * c) {
+        proj->fx.flt_cutoff = aj->saved_flt_cut;
+        proj->fx.flt_mix    = aj->saved_flt_mix;
+        proj->fx.dly_mix    = aj->saved_dly_mix;
+        proj->fx.dly_fb     = aj->saved_dly_fb;
+        /* Hook entry: evolve 1 melodic/drum track harmonically scaled by CAOS */
+        if (cycle == 8u && mhp_rng_unif(rng) < 0.45f + 0.50f * c) {
             uint8_t t = (uint8_t)(mhp_rng_next(rng) % MHP_NUM_TRACKS);
             mhp_gen_vary_track_pattern(proj, t, rng);
         }
-    } else if (cycle == 6u) {
-        /* Bar 7: Breakdown / Drop-out (mute Drums or Bass for 1 bar like a real Hip-Hop DJ!) */
-        aj->phase = 2u;
-        if (mhp_rng_unif(rng) < 0.50f + 0.35f * c) {
-            proj->tracks[MHP_TRK_BASS].mute = 1u;
-            if (c > 0.50f) proj->tracks[MHP_TRK_DRUMS].mute = 1u;
+    } else if (cycle == 3u) {
+        /* Bar 4: Hip-Hop Pre-Phrase DJ Filter Build + Dub Echo accent */
+        aj->phase = 1u; /* BLD */
+        if (c > 0.15f) {
+            proj->fx.flt_mix = (uint8_t)(30u + (uint8_t)(c * 40.0f));
+            proj->fx.flt_cutoff = (mhp_rng_next(rng) & 1u) ? 62u : 36u;
+        }
+    } else if (cycle == 4u) {
+        /* Bar 5: Bass Swap / Stripped Verse Pocket (drop Hi so Drums+Bass+Mid punch) */
+        aj->phase = 4u; /* SWP */
+        proj->fx.flt_mix = aj->saved_flt_mix;
+        proj->fx.flt_cutoff = aj->saved_flt_cut;
+        if (mhp_rng_unif(rng) < 0.55f + 0.30f * c) {
+            proj->tracks[MHP_TRK_HI].mute = 1u;
         }
     } else if (cycle == 7u) {
-        /* Bar 8: Pre-hook subtle timbre tweak scaled by CAOS */
-        aj->phase = 4u;
-        proj->tracks[MHP_TRK_DRUMS].mute = 0u;
-        proj->tracks[MHP_TRK_BASS].mute = 0u;
-        if (c > 0.20f && mhp_rng_unif(rng) < 0.45f + 0.45f * c) {
+        /* Bar 8: Classic 1-Bar Hip-Hop Kick/Bass Drop-Out + Post-Fader Dub Echo Throw! */
+        aj->phase = 2u; /* DRP */
+        proj->tracks[MHP_TRK_HI].mute = 0u;
+        proj->tracks[MHP_TRK_BASS].mute = 1u;
+        if (c > 0.35f) proj->tracks[MHP_TRK_DRUMS].mute = 1u;
+        proj->fx.dly_mix = (uint8_t)(28u + (uint8_t)(c * 32.0f));
+        proj->fx.dly_fb  = (uint8_t)(48u + (uint8_t)(c * 24.0f));
+    } else if (cycle == 11u) {
+        /* Bar 12: Dub Echo Throw on Mid/Hi while Drums+Bass roll */
+        aj->phase = 5u; /* DUB */
+        if (c > 0.20f) {
+            proj->fx.dly_mix = (uint8_t)(24u + (uint8_t)(c * 34.0f));
+            proj->fx.dly_fb  = (uint8_t)(42u + (uint8_t)(c * 28.0f));
+        }
+    } else if (cycle == 12u) {
+        /* Bar 13: Clean return + CAOS-guided timbre morph */
+        aj->phase = 6u; /* VAR */
+        proj->fx.dly_mix = aj->saved_dly_mix;
+        proj->fx.dly_fb  = aj->saved_dly_fb;
+        if (c > 0.20f && mhp_rng_unif(rng) < 0.45f + 0.50f * c) {
             uint8_t t = (uint8_t)(1u + (mhp_rng_next(rng) % 3u));
             mhp_gen_mutate_track_params(proj, t, rng);
+        }
+    } else if (cycle == 15u) {
+        /* Bar 16: Turnaround HPF rise + subtle Drum variation before next 16-bar cycle */
+        aj->phase = 1u; /* BLD */
+        proj->fx.flt_mix = (uint8_t)(35u + (uint8_t)(c * 42.0f));
+        proj->fx.flt_cutoff = 66u;
+        if (mhp_rng_unif(rng) < 0.40f + 0.50f * c) {
+            mhp_gen_vary_track_pattern(proj, MHP_TRK_DRUMS, rng);
         }
     }
 }

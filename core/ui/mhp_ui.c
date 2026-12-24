@@ -642,8 +642,9 @@ static void draw_top_taskbar(mhp_gfx_t *g, const mhp_ui_t *ui, const mhp_engine_
     if (right_tag) {
         mhp_gfx_draw_text(g, 174u, 6u, right_tag, C_CYAN, tbg, 1u);
     } else {
-        uint16_t badge_c = eng->seq.playing ? C_MINT : C_RED;
-        const char *st = eng->project.auto_mode ? "AUTO" : (eng->seq.playing ? "PLAY" : "STOP");
+        uint16_t badge_c = eng->project.auto_mode ? C_GOLD : (eng->seq.playing ? C_MINT : C_RED);
+        const char *st = eng->project.auto_mode ? mhp_autojam_phase_short(eng->seq.autojam.phase)
+                       : (eng->seq.playing ? "PLAY" : "STOP");
         mhp_gfx_fill_rect(g, 198u, 4u, 36u, 11u, badge_c);
         mhp_gfx_draw_text(g, 204u, 6u, st, C_DARK, badge_c, 1u);
     }
