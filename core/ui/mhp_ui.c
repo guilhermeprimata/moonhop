@@ -688,11 +688,11 @@ static void draw_top_taskbar(mhp_gfx_t *g, const mhp_ui_t *ui, const mhp_engine_
     mhp_gfx_draw_text(g, 6u, 6u, win_title, C_WHITE, tbg, 1u);
 
     char mid[20];
-    snprintf(mid, sizeof(mid), "%u %s%s",
+    snprintf(mid, sizeof(mid), "%u %s %s",
              (unsigned)eng->project.bpm,
              mhp_note_name_pc(eng->harmony.root_pc),
              mhp_scale_short(eng->harmony.scale));
-    mhp_gfx_draw_text(g, 84u, 6u, mid, C_GOLD, tbg, 1u);
+    mhp_gfx_draw_text(g, 82u, 6u, mid, C_GOLD, tbg, 1u);
 
     if (right_tag) {
         mhp_gfx_draw_text(g, 174u, 6u, right_tag, C_CYAN, tbg, 1u);
@@ -881,7 +881,7 @@ static void render_fx_page(mhp_gfx_t *g, const mhp_ui_t *ui, const mhp_engine_t 
 {
     char tag[10];
     snprintf(tag, sizeof(tag), "FX %u/5", (unsigned)(ui->fx_subpage + 1u));
-    draw_top_taskbar(g, ui, eng, "GLOBAL_FX.EXE", tag);
+    draw_top_taskbar(g, ui, eng, "FX_31.EXE", tag);
 
     const mhp_fx_cfg_t *fx = &eng->project.fx;
 
