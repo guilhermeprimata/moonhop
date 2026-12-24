@@ -1,6 +1,8 @@
 /* 4-Instrument FM-1 NOR Flash Coexistence Proof: MoonAcid + MoonLoFi + MoonDrum + MoonHop */
 #include "mna/storage.h"
+#include "mna/engine.h"
 #include "mlf/storage.h"
+#include "mlf/engine.h"
 #include "md/storage.h"
 #include "mhp/storage.h"
 #include "mhp/engine.h"
@@ -74,14 +76,14 @@ int main(void)
     static md_project_t  d_o, d_l;
     static mhp_project_t h_o, h_l;
 
-    mna_project_init_defaults(&a_o);
-    mlf_project_init_defaults(&l_o);
+    mna_project_init_default(&a_o);
+    mlf_project_init_default(&l_o);
     md_project_init_defaults(&d_o);
     mhp_project_init_default(&h_o);
 
     for (int cyc = 0; cyc < 8; ++cyc) {
-        a_o.bpm = 132.0f + (float)cyc;
-        l_o.bpm = 82.0f + (float)cyc;
+        a_o.bpm = (uint16_t)(132 + cyc);
+        l_o.bpm = (uint16_t)(82 + cyc);
         d_o.bpm = (uint16_t)(128 + cyc * 2);
         h_o.bpm = (uint16_t)(92 + cyc);
 
