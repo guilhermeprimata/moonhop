@@ -32,6 +32,7 @@ void mhp_project_init_default(mhp_project_t *proj)
         proj->tracks[t].mute   = 0u;
         proj->tracks[t].solo   = 0u;
         proj->tracks[t].length = 16u;
+        proj->tracks[t].chop_mix = 100u; /* Ready for instant 27-key CHOP performance! */
     }
 
     /* Global FX defaults (clean & punchy on boot; Delay & Reverb warm light touch, Filter/Sat bypassed at 0%) */
@@ -141,6 +142,9 @@ static void drain_commands(mhp_engine_t *eng)
         case MHP_CMD_MIDI_BYTE:
             handle_midi_byte(eng, msg.a);
             break;
+        case MHP_CMD_CHOP_KEYS:
+            mhp_chop_set_keys(&eng->mixer.chop, (uint32_t)msg.i32, msg.a, msg.b);
+            break;
         default:
             break;
         }
@@ -233,6 +237,13 @@ bool mhp_engine_post_panic(mhp_engine_t *eng)
 {
     if (!eng) return false;
     mhp_msg_t m = { .type = MHP_CMD_PANIC };
+    return mhp_spsc_push(&eng->cmd_q, &m);
+}
+
+bool mhp_engine_post_chop_keys(mhp_engine_t *eng, uint32_t key_mask, uint8_t white_idx, uint8_t black_idx)
+{
+    if (!eng) return false;
+    mhp_msg_t m = { .type = MHP_CMD_CHOP_KEYS, .a = white_idx, .b = black_idx, .i32 = (int32_t)key_mask };
     return mhp_spsc_push(&eng->cmd_q, &m);
 }
 

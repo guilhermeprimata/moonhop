@@ -3,6 +3,7 @@
 
 #include "mhp/dsp.h"
 #include "mhp/types.h"
+#include "mhp/chop.h"
 
 /* Compact static delay & 2:1 decimated FDN reverb buffers (SRAM-friendly for FM-1!) */
 #define MHP_DELAY_MAX_SAMPLES 16384u /* ~371 ms @ 44.1 kHz (2:1 decimated -> ~742 ms!) */
@@ -55,6 +56,13 @@ typedef struct {
     float         scope[64];
     uint8_t       scope_w;
     float         sr;
+
+    /* 27-Key Live CHOP Remix Engine + static scratch buses */
+    mhp_chop_t    chop;
+    float         chop_bus_l[256];
+    float         chop_bus_r[256];
+    float         dry_bus_l[256];
+    float         dry_bus_r[256];
 } mhp_mixer_fx_t;
 
 void mhp_mixer_fx_init(mhp_mixer_fx_t *m, float sr);

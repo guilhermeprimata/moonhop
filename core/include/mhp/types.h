@@ -136,7 +136,8 @@ typedef struct {
     uint8_t mute;        /* 0 or 1 */
     uint8_t solo;        /* 0 or 1 */
     uint8_t length;      /* Valid discrete values: 4, 8, 12, 16, 24, 32, 64 */
-    uint8_t reserved[2];
+    uint8_t chop_mix;    /* 0..100%: how much of this track is affected by 27-key CHOP FX */
+    uint8_t reserved[1];
 } mhp_track_cfg_t; /* 12 bytes */
 
 /* Global 4-FX configuration (5th FX page is a 4-knob Mix panel with auto-bypass at 0%) */

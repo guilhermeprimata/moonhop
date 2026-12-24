@@ -36,10 +36,11 @@ void mhp_gfx_draw_text(mhp_gfx_t *g, uint16_t x, uint16_t y, const char *s,
 /* UI Pages */
 typedef enum {
     MHP_PAGE_SPLASH = 0,
-    MHP_PAGE_MIXER,       /* HOME tap: Live Performance 4-track Mini Mixer (Vol/Mute/Solo/Rec) */
+    MHP_PAGE_MIXER,       /* HOME tap: Live Performance 4-track Mini Mixer (Vol/Mute/Solo) */
     MHP_PAGE_MAIN,        /* HOME hold: Tempo BPM, Swing, Steps (4..64), CAOS */
     MHP_PAGE_TRACK,       /* Active track step grid + preset & 4 macro params */
     MHP_PAGE_FX,          /* FX tap: 5 sub-pages (1/5 FLT, 2/5 SAT, 3/5 DLY, 4/5 REV, 5/5 FX MIX) */
+    MHP_PAGE_CHOP,        /* REC tap: CHOP EFFECTS 4-track Mix Mixer (K1..K4 = CHOP MIX 0..100%) */
     MHP_PAGE_ABOUT,       /* About + QR + Diagnostics */
     MHP_PAGE_SCREENSAVER, /* 20s idle sunset + mascot + live oscilloscope */
     MHP_PAGE_COUNT
@@ -48,7 +49,7 @@ typedef enum {
 /* Hold-confirmation actions with ATEK303-inspired circular ring */
 typedef enum {
     MHP_HOLD_NONE = 0,
-    MHP_HOLD_CLEAR_TRACK,     /* 12 REC hold -> erase active track */
+    MHP_HOLD_CHOP_ALL_100,    /* 12 REC hold -> set ALL 4 tracks CHOP MIX = 100%! */
     MHP_HOLD_NEW_FULL_BEAT,   /* 6 GLO hold -> compose brand new 4-track beat */
     MHP_HOLD_NEW_PRESET_T1,   /* 8 SAVE hold -> new preset + chaos params Track 1 */
     MHP_HOLD_NEW_PRESET_T2,   /* 9 ARP hold -> new preset + chaos params Track 2 */
@@ -65,8 +66,13 @@ typedef struct {
     uint8_t           selected_track; /* 0..3 */
     uint8_t           step_page;      /* 0..3 (1-16, 17-32, 33-48, 49-64) */
     uint8_t           fx_subpage;     /* 0..4 (1/5..5/5) */
-    uint8_t           octave_shift;   /* 0..2 for live keyboard */
+    uint8_t           octave_shift;   /* 0..2 */
     uint8_t           selected_step;  /* 0..63 */
+
+    /* Live 27-Key CHOP remix tracking */
+    uint32_t          chop_key_mask;
+    uint8_t           chop_white;     /* 0..15 or 255 */
+    uint8_t           chop_black;     /* 0..10 or 255 */
 
     /* Button hold tracking & circular progress ring */
     bool              btn_down[14];

@@ -27,7 +27,7 @@ for src in $(find "$ROOT/core" -name '*.c' | sort); do
     base="$(basename "$src" .c)"
     obj="$OUT/$base.o"
     case "$base" in
-        mhp_dsp|mhp_drums|mhp_bass|mhp_mid_hi|mhp_fx|mhp_seq|mhp_engine)
+        mhp_dsp|mhp_drums|mhp_bass|mhp_mid_hi|mhp_fx|mhp_chop|mhp_seq|mhp_engine)
             $CC $CFLAGS_DSP $INC -c "$src" -o "$obj"
             ;;
         *)

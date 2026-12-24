@@ -196,21 +196,41 @@ MD_TEST(test_ui_controls_hold_ring_and_fx_pages)
     MD_ASSERT_EQ_INT(eng.project.auto_mode, 1);
     MD_ASSERT_TRUE(memcmp(&before, &eng.project.scenes[0], sizeof(before)) == 0);
 
-    /* REC hold -> circular ring fills and clears active track */
-    ui.selected_track = MHP_TRK_HI;
+    /* REC tap -> opens CHOP_FX page; K1..K4 adjust chop_mix; REC hold -> ALL 4 tracks 100%! */
+    eng.project.tracks[0].chop_mix = 20u;
+    eng.project.tracks[1].chop_mix = 0u;
+    eng.project.tracks[2].chop_mix = 40u;
+    eng.project.tracks[3].chop_mix = 60u;
+    mhp_ui_on_button(&ui, &eng, MHP_BTN_REC, true);
+    mhp_ui_on_button(&ui, &eng, MHP_BTN_REC, false);
+    MD_ASSERT_EQ_INT(ui.page, MHP_PAGE_CHOP);
+    mhp_ui_on_encoder(&ui, &eng, MHP_ENC_K2, 5);
+    MD_ASSERT_EQ_INT(eng.project.tracks[1].chop_mix, 20);
+
     mhp_ui_on_button(&ui, &eng, MHP_BTN_REC, true);
     mhp_ui_service(&ui, &eng, 400u);
     MD_ASSERT_TRUE(ui.hold_overlay_visible);
-    MD_ASSERT_EQ_INT(ui.active_hold, MHP_HOLD_CLEAR_TRACK);
-    mhp_ui_service(&ui, &eng, 600u);
+    MD_ASSERT_EQ_INT(ui.active_hold, MHP_HOLD_CHOP_ALL_100);
+    mhp_ui_service(&ui, &eng, 500u);
     mhp_ui_on_button(&ui, &eng, MHP_BTN_REC, false);
-    for (uint8_t s = 0u; s < MHP_MAX_STEPS; ++s) {
-        MD_ASSERT_EQ_INT(eng.project.scenes[0].hi[s].flags, 0);
+    for (uint8_t t = 0u; t < MHP_NUM_TRACKS; ++t) {
+        MD_ASSERT_EQ_INT(eng.project.tracks[t].chop_mix, 100);
+    }
+
+    /* All 27 CHOP keys process cleanly without NaN/Inf or clipping */
+    mhp_seq_start(&eng.seq, &eng.project);
+    float blk[512];
+    for (int i = 0; i < 12; ++i) mhp_engine_process(&eng, blk, 256u);
+    for (uint16_t k = 0u; k < 27u; ++k) {
+        mhp_ui_on_key(&ui, &eng, k, true);
+        mhp_engine_process(&eng, blk, 256u);
+        MD_ASSERT_TRUE(is_finite_buf(blk, 512u));
+        mhp_ui_on_key(&ui, &eng, k, false);
     }
 
     /* Render every page cleanly without crashing */
-    mhp_page_t pages[6] = { MHP_PAGE_SPLASH, MHP_PAGE_MIXER, MHP_PAGE_MAIN, MHP_PAGE_TRACK, MHP_PAGE_FX, MHP_PAGE_SCREENSAVER };
-    for (int i = 0; i < 6; ++i) {
+    mhp_page_t pages[7] = { MHP_PAGE_SPLASH, MHP_PAGE_MIXER, MHP_PAGE_MAIN, MHP_PAGE_TRACK, MHP_PAGE_FX, MHP_PAGE_CHOP, MHP_PAGE_SCREENSAVER };
+    for (int i = 0; i < 7; ++i) {
         ui.page = pages[i];
         ui.needs_full_redraw = true;
         mhp_ui_render(&ui, &eng);

@@ -16,7 +16,8 @@ typedef enum {
     MHP_CMD_NOTE_ON,
     MHP_CMD_NOTE_OFF,
     MHP_CMD_PANIC,
-    MHP_CMD_MIDI_BYTE
+    MHP_CMD_MIDI_BYTE,
+    MHP_CMD_CHOP_KEYS
 } mhp_cmd_type_t;
 
 typedef struct {
@@ -49,6 +50,7 @@ bool   mhp_engine_post_play_toggle(mhp_engine_t *eng);
 bool   mhp_engine_post_note(mhp_engine_t *eng, uint8_t track_id, uint8_t midi_note, uint8_t vel, bool on);
 bool   mhp_engine_post_midi_byte(mhp_engine_t *eng, uint8_t byte);
 bool   mhp_engine_post_panic(mhp_engine_t *eng);
+bool   mhp_engine_post_chop_keys(mhp_engine_t *eng, uint32_t key_mask, uint8_t white_idx, uint8_t black_idx);
 size_t mhp_engine_pop_midi_tx(mhp_engine_t *eng, uint8_t *dst, size_t max_len);
 
 #endif /* MHP_ENGINE_H */

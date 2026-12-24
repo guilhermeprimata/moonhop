@@ -23,17 +23,9 @@
 #define C_MUTED     0x8432u /* Soft lavender-gray */
 #define C_TRANS     0x0001u /* Transparent text bg sentinel */
 
-/* Physical M-VAVE FM-1 27-key layout (F3=0 .. G5=26):
- * 16 white keys = step pads 1..16 (or live piano when REC is ON)
- * 11 black keys = OP1..OP4 select Track 1..4, OP5..GLO mute Track 1..4, MONO=SOLO, POLY=STEP PAGE, [25]=TRACK VIEW */
-static const uint8_t k_white_keys[16] = {
-    0u, 2u, 4u, 6u, 7u, 9u, 11u, 12u, 14u, 16u, 18u, 19u, 21u, 23u, 24u, 26u
-};
-static const uint8_t k_black_sel[4]  = { 1u, 3u, 5u, 8u };   /* OP1..OP4 */
-static const uint8_t k_black_mute[4] = { 10u, 13u, 15u, 17u }; /* OP5..GLO */
-#define MHP_KEY_SOLO  20u /* MONO */
-#define MHP_KEY_PAGE  22u /* POLY */
-#define MHP_KEY_VIEW  25u /* Last black key */
+/* All 27 keys (F3=0 .. G5=26) are 100% dedicated to Live CHOP Performance Remix!
+ * 16 white keys = Beat-Repeat, 3/16, Triplets, Reverse, Half-Time, Tape Stop, Freeze, Gate, Pitch
+ * 11 black keys = DJ LPF, DJ HPF, Radio BPF, Dub Throw, 12-Bit Crush, Ring Mod, Overdrive, Slip Cut, Riser, Rnd Chop, Wash */
 
 static const uint16_t k_trk_col[MHP_NUM_TRACKS] = {
     C_SUNSET, /* 1:DRUMS */
@@ -165,6 +157,8 @@ void mhp_ui_init(mhp_ui_t *ui, uint16_t *fb)
     ui->octave_shift = 1u;
     ui->needs_full_redraw = true;
     ui->last_play_step = 255u;
+    ui->chop_white = 255u;
+    ui->chop_black = 255u;
 }
 
 /* ==================== HOLD ACTION EXECUTION (CIRCULAR RING) ==================== */
@@ -172,11 +166,13 @@ void mhp_ui_init(mhp_ui_t *ui, uint16_t *fb)
 static void execute_hold_action(mhp_ui_t *ui, mhp_engine_t *eng, mhp_hold_action_t act)
 {
     switch (act) {
-    case MHP_HOLD_CLEAR_TRACK:
-        mhp_gen_clear_track(&eng->project, ui->selected_track);
-        mhp_analyze_harmony(&eng->project, &eng->harmony);
+    case MHP_HOLD_CHOP_ALL_100:
+        for (uint8_t t = 0u; t < MHP_NUM_TRACKS; ++t) {
+            eng->project.tracks[t].chop_mix = 100u;
+        }
         eng->dirty_gen++;
-        set_toast(ui, "TRACK CLEARED!");
+        ui->page = MHP_PAGE_CHOP;
+        set_toast(ui, "ALL CHOP MIX: 100%!");
         break;
     case MHP_HOLD_NEW_FULL_BEAT:
         mhp_gen_full_beat(&eng->project, &eng->rng);
@@ -256,7 +252,7 @@ void mhp_ui_service(mhp_ui_t *ui, mhp_engine_t *eng, uint32_t dt_ms)
         mhp_hold_action_t act = MHP_HOLD_NONE;
         uint16_t thr = 850u;
         switch (b) {
-        case MHP_BTN_REC:       act = MHP_HOLD_CLEAR_TRACK;   thr = 850u; break;
+        case MHP_BTN_REC:       act = MHP_HOLD_CHOP_ALL_100;  thr = 800u; break;
         case MHP_BTN_GLO:       act = MHP_HOLD_NEW_FULL_BEAT; thr = 900u; break;
         case MHP_BTN_HOME:      act = MHP_HOLD_OPEN_MAIN;     thr = 450u; break;
         case MHP_BTN_SAVE:      act = MHP_HOLD_NEW_PRESET_T1; thr = 750u; break;
@@ -379,10 +375,9 @@ void mhp_ui_on_button(mhp_ui_t *ui, mhp_engine_t *eng, uint16_t btn_id, bool pre
         break;
     }
 
-    case MHP_BTN_REC: /* 12 REC quick tap -> Toggle REC arm on selected track */
-        eng->seq.rec_armed = !eng->seq.rec_armed;
-        eng->seq.rec_track = ui->selected_track;
-        set_toast(ui, eng->seq.rec_armed ? "REC ARMED (KEYS)" : "REC OFF");
+    case MHP_BTN_REC: /* 12 REC quick tap -> Open CHOP EFFECTS 4-track Mix screen */
+        ui->page = (ui->page == MHP_PAGE_CHOP) ? MHP_PAGE_MIXER : MHP_PAGE_CHOP;
+        ui->needs_full_redraw = true;
         break;
 
     case MHP_BTN_SAVE: /* 8 SAVE quick tap -> Mutate Track 1 timbre params (keep preset + pattern) */
@@ -399,11 +394,15 @@ void mhp_ui_on_button(mhp_ui_t *ui, mhp_engine_t *eng, uint16_t btn_id, bool pre
         break;
     }
 
-    case MHP_BTN_OCT_MINUS: { /* OCT- quick tap -> Cycle step page 1..4 (up to 64 steps) */
-        uint8_t len = eng->project.tracks[ui->selected_track].length;
-        uint8_t pages = (uint8_t)((len + 15u) / 16u);
-        if (pages < 1u) pages = 1u;
-        ui->step_page = (uint8_t)((ui->step_page + 1u) % pages);
+    case MHP_BTN_OCT_MINUS: { /* OCT- quick tap -> Toggle TRACK view or cycle step page */
+        if (ui->page != MHP_PAGE_TRACK) {
+            ui->page = MHP_PAGE_TRACK;
+        } else {
+            uint8_t len = eng->project.tracks[ui->selected_track].length;
+            uint8_t pages = (uint8_t)((len + 15u) / 16u);
+            if (pages < 1u) pages = 1u;
+            ui->step_page = (uint8_t)((ui->step_page + 1u) % pages);
+        }
         ui->needs_full_redraw = true;
         break;
     }
@@ -413,7 +412,7 @@ void mhp_ui_on_button(mhp_ui_t *ui, mhp_engine_t *eng, uint16_t btn_id, bool pre
     }
 }
 
-/* ==================== 27-KEY SILICONE KEYBED HANDLER ==================== */
+/* ==================== 27-KEY LIVE CHOP PERFORMANCE REMIX HANDLER ==================== */
 
 void mhp_ui_on_key(mhp_ui_t *ui, mhp_engine_t *eng, uint16_t key_id, bool pressed)
 {
@@ -421,108 +420,37 @@ void mhp_ui_on_key(mhp_ui_t *ui, mhp_engine_t *eng, uint16_t key_id, bool presse
     if (pressed && wake_if_splash_or_saver(ui)) return;
     ui->idle_ms = 0u;
 
-    uint8_t trk = ui->selected_track % MHP_NUM_TRACKS;
+    if (pressed) ui->chop_key_mask |= (1u << key_id);
+    else         ui->chop_key_mask &= ~(1u << key_id);
 
-    /* When REC is armed: all 27 keys act as a live performance & step/realtime recording keyboard! */
-    if (eng->seq.rec_armed) {
-        uint8_t base = (trk == MHP_TRK_BASS) ? 29u : ((trk == MHP_TRK_MID) ? 53u : 72u);
-        uint8_t midi = (uint8_t)(base + key_id);
-        (void)mhp_engine_post_note(eng, trk, midi, 108u, pressed);
-        if (pressed) {
-            uint8_t len = eng->project.tracks[trk].length;
-            if (len < 4u) len = 16u;
-            uint8_t stp = eng->seq.playing ? current_play_step(eng, trk) : ui->selected_step;
-            if (stp >= len) stp = 0u;
-            mhp_scene_t *sc = &eng->project.scenes[eng->project.active_scene % MHP_NUM_SCENES];
-            if (trk == MHP_TRK_DRUMS) {
-                sc->drums[stp].mask |= (uint8_t)(1u << (key_id % MHP_NUM_DRUM_VOICES));
-                sc->drums[stp].vel = 108u;
-            } else {
-                mhp_mel_step_t *ms = (trk == MHP_TRK_BASS) ? &sc->bass[stp]
-                                   : ((trk == MHP_TRK_MID) ? &sc->mid[stp] : &sc->hi[stp]);
-                ms->note = midi;
-                ms->vel = 108u;
-                ms->flags = (uint8_t)(1u | ((trk == MHP_TRK_MID) ? (MHP_CHORD_MIN7_A << 4) : 0u));
-                ms->gate_len = (trk == MHP_TRK_MID) ? 4u : 2u;
-            }
-            if (!eng->seq.playing) ui->selected_step = (uint8_t)((stp + 1u) % len);
-            mhp_analyze_harmony(&eng->project, &eng->harmony);
-            eng->dirty_gen++;
-            ui->needs_full_redraw = true;
-        }
-        return;
-    }
+    int8_t wi = mhp_key_to_white_idx(key_id);
+    int8_t bi = mhp_key_to_black_idx(key_id);
 
-    if (!pressed) return;
-
-    /* Black keys OP1..OP4 -> instant Track Select (1..4) */
-    for (uint8_t i = 0u; i < 4u; ++i) {
-        if (key_id == k_black_sel[i]) {
-            ui->selected_track = i;
-            ui->needs_full_redraw = true;
-            return;
-        }
-    }
-    /* Black keys OP5..GLO -> instant Track MUTE toggle (1..4) */
-    for (uint8_t i = 0u; i < 4u; ++i) {
-        if (key_id == k_black_mute[i]) {
-            eng->project.tracks[i].mute = eng->project.tracks[i].mute ? 0u : 1u;
-            ui->needs_full_redraw = true;
-            return;
-        }
-    }
-    /* MONO black key -> SOLO toggle on selected track */
-    if (key_id == MHP_KEY_SOLO) {
-        eng->project.tracks[trk].solo = eng->project.tracks[trk].solo ? 0u : 1u;
-        ui->needs_full_redraw = true;
-        return;
-    }
-    /* POLY black key -> Step page 1-16..49-64 */
-    if (key_id == MHP_KEY_PAGE) {
-        uint8_t pages = (uint8_t)((eng->project.tracks[trk].length + 15u) / 16u);
-        if (pages < 1u) pages = 1u;
-        ui->step_page = (uint8_t)((ui->step_page + 1u) % pages);
-        ui->needs_full_redraw = true;
-        return;
-    }
-    /* Last black key -> Toggle MIXER <-> TRACK STEPS view */
-    if (key_id == MHP_KEY_VIEW) {
-        ui->page = (ui->page == MHP_PAGE_TRACK) ? MHP_PAGE_MIXER : MHP_PAGE_TRACK;
-        ui->needs_full_redraw = true;
-        return;
-    }
-
-    /* 16 White keys -> Toggle step 0..15 of current page on active track! */
-    for (uint8_t w = 0u; w < 16u; ++w) {
-        if (key_id == k_white_keys[w]) {
-            uint8_t stp = (uint8_t)(ui->step_page * 16u + w);
-            if (stp >= MHP_MAX_STEPS) return;
-            ui->selected_step = stp;
-            mhp_scene_t *sc = &eng->project.scenes[eng->project.active_scene % MHP_NUM_SCENES];
-            if (trk == MHP_TRK_DRUMS) {
-                sc->drums[stp].mask ^= MHP_DRUM_BIT_KICK;
-                if (sc->drums[stp].vel == 0u) sc->drums[stp].vel = 104u;
-            } else {
-                mhp_mel_step_t *ms = (trk == MHP_TRK_BASS) ? &sc->bass[stp]
-                                   : ((trk == MHP_TRK_MID) ? &sc->mid[stp] : &sc->hi[stp]);
-                if (ms->flags & 1u) {
-                    ms->flags &= (uint8_t)~1u;
-                } else {
-                    ms->flags |= 1u;
-                    if (ms->note == 0u) {
-                        uint8_t oct = (trk == MHP_TRK_BASS) ? 36u : ((trk == MHP_TRK_MID) ? 48u : 72u);
-                        ms->note = (uint8_t)(oct + (eng->harmony.root_pc % 12u));
-                    }
-                    if (ms->vel == 0u) ms->vel = 100u;
-                    if (ms->gate_len == 0u) ms->gate_len = (trk == MHP_TRK_MID) ? 4u : 2u;
+    if (pressed) {
+        if (wi >= 0) ui->chop_white = (uint8_t)wi;
+        if (bi >= 0) ui->chop_black = (uint8_t)bi;
+    } else {
+        /* If released key was the active one, fall back to any other held key of that row */
+        if (wi >= 0 && ui->chop_white == (uint8_t)wi) {
+            ui->chop_white = 255u;
+            for (uint16_t k = 0u; k < 27u; ++k) {
+                if ((ui->chop_key_mask & (1u << k)) && mhp_key_to_white_idx(k) >= 0) {
+                    ui->chop_white = (uint8_t)mhp_key_to_white_idx(k);
                 }
             }
-            if (ui->page == MHP_PAGE_MIXER) ui->page = MHP_PAGE_TRACK;
-            eng->dirty_gen++;
-            ui->needs_full_redraw = true;
-            return;
+        }
+        if (bi >= 0 && ui->chop_black == (uint8_t)bi) {
+            ui->chop_black = 255u;
+            for (uint16_t k = 0u; k < 27u; ++k) {
+                if ((ui->chop_key_mask & (1u << k)) && mhp_key_to_black_idx(k) >= 0) {
+                    ui->chop_black = (uint8_t)mhp_key_to_black_idx(k);
+                }
+            }
         }
     }
+
+    (void)mhp_engine_post_chop_keys(eng, ui->chop_key_mask, ui->chop_white, ui->chop_black);
+    ui->needs_full_redraw = true;
 }
 
 /* ==================== 7 ENCODERS HANDLER (K1..K4, ALG, PRESETS, SELECT) ==================== */
@@ -557,27 +485,44 @@ void mhp_ui_on_encoder(mhp_ui_t *ui, mhp_engine_t *eng, uint16_t enc_id, int16_t
         return;
     }
 
-    /* PRESETS encoder (enc 5): browse 6 curated presets/kits for active track */
+    /* PRESETS encoder (enc 5): SOLO toggle on MIXER, or browse 6 curated presets elsewhere */
     if (enc_id == MHP_ENC_PRESETS) {
-        mhp_track_cfg_t *tc = &eng->project.tracks[trk];
-        int np = ((int)tc->preset + dir + (int)MHP_NUM_PRESETS) % (int)MHP_NUM_PRESETS;
-        tc->preset = (uint8_t)np;
-        mhp_preset_defaults(trk, tc->preset, tc->p);
+        if (ui->page == MHP_PAGE_MIXER) {
+            eng->project.tracks[trk].solo = (delta > 0) ? 1u : 0u;
+        } else {
+            mhp_track_cfg_t *tc = &eng->project.tracks[trk];
+            int np = ((int)tc->preset + dir + (int)MHP_NUM_PRESETS) % (int)MHP_NUM_PRESETS;
+            tc->preset = (uint8_t)np;
+            mhp_preset_defaults(trk, tc->preset, tc->p);
+        }
         eng->dirty_gen++;
         ui->needs_full_redraw = true;
         return;
     }
 
-    /* ALGORITHM encoder (enc 4): cycle Hip-Hop style (or About page when on MAIN) */
+    /* ALGORITHM encoder (enc 4): MUTE toggle on MIXER, or cycle Hip-Hop style elsewhere */
     if (enc_id == MHP_ENC_ALGORITHM) {
-        int ns = ((int)eng->project.style + dir + (int)MHP_STYLE_COUNT) % (int)MHP_STYLE_COUNT;
-        eng->project.style = (uint8_t)ns;
+        if (ui->page == MHP_PAGE_MIXER) {
+            eng->project.tracks[trk].mute = (delta > 0) ? 1u : 0u;
+        } else {
+            int ns = ((int)eng->project.style + dir + (int)MHP_STYLE_COUNT) % (int)MHP_STYLE_COUNT;
+            eng->project.style = (uint8_t)ns;
+        }
         ui->needs_full_redraw = true;
         return;
     }
 
     /* Main 4 Knobs K1..K4 (context-sensitive per page) */
     if (enc_id >= 4u) return;
+
+    if (ui->page == MHP_PAGE_CHOP) {
+        /* CHOP EFFECTS Mixer: K1..K4 = CHOP MIX (0..100%) of Tracks 1..4! */
+        mhp_track_cfg_t *tc = &eng->project.tracks[enc_id];
+        tc->chop_mix = clamp_u8((int)tc->chop_mix + step4, 0, 100);
+        eng->dirty_gen++;
+        ui->needs_full_redraw = true;
+        return;
+    }
 
     if (ui->page == MHP_PAGE_MIXER) {
         /* Live Performance Mixer: K1..K4 = direct Volume of Tracks 1..4! */
@@ -708,7 +653,19 @@ static void draw_top_taskbar(mhp_gfx_t *g, const mhp_ui_t *ui, const mhp_engine_
 static void draw_footer_status(mhp_gfx_t *g, const mhp_ui_t *ui, const char *hint)
 {
     mhp_gfx_draw_win31_frame(g, 0u, 222u, MHP_UI_W, 18u, C_WIN_31, true);
-    if (ui->toast_ms > 0u && ui->toast[0]) {
+    if (ui->chop_white < 16u || ui->chop_black < 11u) {
+        char cbuf[36];
+        if (ui->chop_white < 16u && ui->chop_black < 11u) {
+            snprintf(cbuf, sizeof(cbuf), "CHOP:%s + %s",
+                     mhp_chop_white_name(ui->chop_white), mhp_chop_black_name(ui->chop_black));
+        } else if (ui->chop_white < 16u) {
+            snprintf(cbuf, sizeof(cbuf), "CHOP LIVE: %s", mhp_chop_white_name(ui->chop_white));
+        } else {
+            snprintf(cbuf, sizeof(cbuf), "CHOP FX: %s", mhp_chop_black_name(ui->chop_black));
+        }
+        mhp_gfx_fill_rect(g, 3u, 224u, 234u, 13u, C_GOLD);
+        mhp_gfx_draw_text(g, 8u, 227u, cbuf, C_DARK, C_GOLD, 1u);
+    } else if (ui->toast_ms > 0u && ui->toast[0]) {
         mhp_gfx_fill_rect(g, 3u, 224u, 234u, 13u, C_MAG);
         mhp_gfx_draw_text(g, 8u, 227u, ui->toast, C_WHITE, C_MAG, 1u);
     } else {
@@ -724,7 +681,7 @@ static void draw_hold_ring_modal(mhp_gfx_t *g, const mhp_ui_t *ui)
     const char *sub   = "HOLD...";
     uint16_t ring_c   = C_GOLD;
     switch (ui->active_hold) {
-    case MHP_HOLD_CLEAR_TRACK:   title = "DELETE.EXE"; sub = "CLEAR TRACK"; ring_c = C_RED;  break;
+    case MHP_HOLD_CHOP_ALL_100:  title = "CHOP100.EXE"; sub = "ALL CHOP 100%"; ring_c = C_GOLD; break;
     case MHP_HOLD_NEW_FULL_BEAT: title = "GENBEAT.EXE"; sub = "NEW 4-TRK!"; ring_c = C_MAG;  break;
     case MHP_HOLD_NEW_PRESET_T1: title = "PRESET.EXE"; sub = "NEW T1 KIT";  ring_c = C_SUNSET; break;
     case MHP_HOLD_NEW_PRESET_T2: title = "PRESET.EXE"; sub = "NEW T2 BASS"; ring_c = C_MAG;  break;
@@ -832,7 +789,53 @@ static void render_mixer_page(mhp_gfx_t *g, const mhp_ui_t *ui, const mhp_engine
     mhp_gfx_draw_text(g, 62u, 197u, sinfo, C_GOLD, C_WIN_BODY, 1u);
     mhp_gfx_draw_text(g, 62u, 208u, "HOLD HOME:MAIN  GLO:AUTO", C_MUTED, C_WIN_BODY, 1u);
 
-    draw_footer_status(g, ui, "K1-4:VOL  OP5-8:MUTE  OCT+:PLAY");
+    draw_footer_status(g, ui, "K1-4:VOL SEL:TRK ALG:M PRE:S");
+}
+
+static void render_chop_page(mhp_gfx_t *g, const mhp_ui_t *ui, const mhp_engine_t *eng)
+{
+    draw_top_taskbar(g, ui, eng, "CHOP_FX.EXE", "CHOP");
+    mhp_gfx_draw_win31_window(g, 6u, 24u, 228u, 194u, "CHOP EFFECTS MIX (KEYS=FX)", C_WIN_MAG, C_WIN_BODY);
+
+    for (uint8_t t = 0u; t < MHP_NUM_TRACKS; ++t) {
+        uint8_t cm = eng->project.tracks[t].chop_mix;
+        uint16_t sx = (uint16_t)(16u + t * 53u);
+        bool on = (cm > 0u);
+        char lbl[8];
+        snprintf(lbl, sizeof(lbl), "%u:%s", (unsigned)(t + 1u), mhp_track_short(t));
+        mhp_gfx_draw_text(g, (uint16_t)(sx + 6u), 44u, lbl, on ? k_trk_col[t] : C_MUTED, C_WIN_BODY, 1u);
+
+        uint16_t bc = (cm == 100u) ? C_GOLD : (on ? C_MINT : C_DARK);
+        mhp_gfx_fill_rect(g, (uint16_t)(sx + 5u), 55u, 36u, 11u, bc);
+        mhp_gfx_draw_text(g, (uint16_t)(sx + 8u), 57u, (cm == 100u) ? "FULL" : (on ? "CHOP" : "DRY "),
+                          on ? C_DARK : C_MUTED, bc, 1u);
+
+        /* Vertical CHOP MIX fader */
+        mhp_gfx_draw_win31_frame(g, (uint16_t)(sx + 8u), 70u, 30u, 86u, C_DARK, false);
+        uint16_t fh = (uint16_t)(((uint32_t)cm * 80u) / 100u);
+        if (fh > 0u) {
+            mhp_gfx_fill_rect(g, (uint16_t)(sx + 11u), (uint16_t)(70u + 83u - fh), 24u, fh, k_trk_col[t]);
+        }
+        char vbuf[8];
+        snprintf(vbuf, sizeof(vbuf), "%3u%%", (unsigned)cm);
+        mhp_gfx_draw_text(g, (uint16_t)(sx + 8u), 160u, vbuf, on ? C_WHITE : C_MUTED, C_WIN_BODY, 1u);
+        char kb[4];
+        snprintf(kb, sizeof(kb), "K%u", (unsigned)(t + 1u));
+        mhp_gfx_draw_text(g, (uint16_t)(sx + 16u), 171u, kb, C_GOLD, C_WIN_BODY, 1u);
+    }
+
+    /* Live 27-Key Chop Activity Readout Box */
+    mhp_gfx_draw_win31_frame(g, 14u, 184u, 212u, 27u, C_DARK, false);
+    char cstat[36];
+    if (ui->chop_white < 16u || ui->chop_black < 11u) {
+        snprintf(cstat, sizeof(cstat), "W:%-8s B:%-8s",
+                 mhp_chop_white_name(ui->chop_white), mhp_chop_black_name(ui->chop_black));
+        mhp_gfx_draw_text(g, 20u, 189u, cstat, C_GOLD, C_DARK, 1u);
+    } else {
+        mhp_gfx_draw_text(g, 20u, 189u, "HOLD ANY KEY: LIVE REMIX!", C_CYAN, C_DARK, 1u);
+    }
+    mhp_gfx_draw_text(g, 20u, 199u, "HOLD REC -> ALL TRACKS 100%", C_MUTED, C_DARK, 1u);
+    draw_footer_status(g, ui, "K1-4:CHOP MIX  HOLD REC:100%");
 }
 
 static void render_main_page(mhp_gfx_t *g, const mhp_ui_t *ui, const mhp_engine_t *eng)
@@ -1181,6 +1184,8 @@ void mhp_ui_render(mhp_ui_t *ui, const mhp_engine_t *eng)
         render_main_page(g, ui, eng);
     } else if (ui->page == MHP_PAGE_FX) {
         render_fx_page(g, ui, eng);
+    } else if (ui->page == MHP_PAGE_CHOP) {
+        render_chop_page(g, ui, eng);
     } else {
         render_track_page(g, ui, eng);
     }
@@ -1204,7 +1209,7 @@ uint8_t mhp_ui_btn_led(const mhp_ui_t *ui, const mhp_engine_t *eng, uint16_t btn
     case MHP_BTN_FX:   return (ui->page == MHP_PAGE_FX) ? 3u : 1u;
     case MHP_BTN_HOME: return (ui->page == MHP_PAGE_MIXER || ui->page == MHP_PAGE_MAIN) ? 3u : 1u;
     case MHP_BTN_GLO:  return eng->project.auto_mode ? 3u : 1u;
-    case MHP_BTN_REC:  return eng->seq.rec_armed ? 3u : 1u;
+    case MHP_BTN_REC:  return (ui->page == MHP_PAGE_CHOP || ui->chop_key_mask != 0u) ? 3u : 1u;
     case MHP_BTN_SEL:  case MHP_BTN_ENV: case MHP_BTN_LFO: case MHP_BTN_EDIT:
         return ((uint8_t)(btn_id - MHP_BTN_SEL) == ui->selected_track) ? 3u : 1u;
     case MHP_BTN_SAVE: case MHP_BTN_ARP: case MHP_BTN_SEQ: case MHP_BTN_PLAY:
@@ -1216,29 +1221,10 @@ uint8_t mhp_ui_btn_led(const mhp_ui_t *ui, const mhp_engine_t *eng, uint16_t btn
 uint8_t mhp_ui_key_led(const mhp_ui_t *ui, const mhp_engine_t *eng, uint16_t key_id)
 {
     if (!ui || !eng || key_id >= 27u) return 0u;
-
-    /* Black keys: OP1..OP4 selected track, OP5..GLO muted tracks, MONO solo */
-    for (uint8_t i = 0u; i < 4u; ++i) {
-        if (key_id == k_black_sel[i])  return (i == ui->selected_track) ? 3u : 1u;
-        if (key_id == k_black_mute[i]) return eng->project.tracks[i].mute ? 3u : 0u;
-    }
-    if (key_id == MHP_KEY_SOLO) return eng->project.tracks[ui->selected_track].solo ? 3u : 0u;
-    if (key_id == MHP_KEY_PAGE) return (ui->step_page > 0u) ? 2u : 1u;
-    if (key_id == MHP_KEY_VIEW) return (ui->page == MHP_PAGE_TRACK) ? 2u : 1u;
-
-    /* 16 White keys: step grid LEDs */
-    uint8_t trk = ui->selected_track % MHP_NUM_TRACKS;
-    uint8_t ps = current_play_step(eng, trk);
-    const mhp_scene_t *sc = &eng->project.scenes[eng->project.active_scene % MHP_NUM_SCENES];
-    for (uint8_t w = 0u; w < 16u; ++w) {
-        if (key_id == k_white_keys[w]) {
-            uint8_t stp = (uint8_t)(ui->step_page * 16u + w);
-            if (stp == ps) return 3u;
-            if (stp >= eng->project.tracks[trk].length) return 0u;
-            bool on = (trk == MHP_TRK_DRUMS) ? (sc->drums[stp].mask != 0u)
-                    : ((trk == MHP_TRK_BASS ? sc->bass[stp].flags : (trk == MHP_TRK_MID ? sc->mid[stp].flags : sc->hi[stp].flags)) & 1u) != 0u;
-            return on ? 2u : 0u;
-        }
-    }
-    return 0u;
+    /* Held CHOP key lights up full bright! */
+    if (ui->chop_key_mask & (1u << key_id)) return 3u;
+    /* Subtle live pad illumination on CHOP_FX page or beat pulse on black FX keys */
+    bool is_blk = (mhp_key_to_black_idx(key_id) >= 0);
+    if (ui->page == MHP_PAGE_CHOP) return is_blk ? 2u : 1u;
+    return is_blk ? 1u : 0u;
 }

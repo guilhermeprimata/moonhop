@@ -23,6 +23,7 @@ void mhp_mixer_fx_init(mhp_mixer_fx_t *m, float sr)
     mhp_onepole_reset(&m->dly_hp_r);
     mhp_onepole_set_hp(&m->dly_hp_l, 220.0f, m->sr * 0.5f);
     mhp_onepole_set_hp(&m->dly_hp_r, 220.0f, m->sr * 0.5f);
+    mhp_chop_init(&m->chop, m->sr);
 }
 
 void mhp_mixer_fx_process(mhp_mixer_fx_t *m,
@@ -121,15 +122,19 @@ void mhp_mixer_fx_process(mhp_mixer_fx_t *m,
     float blk_pk[MHP_NUM_TRACKS] = { 0.0f, 0.0f, 0.0f, 0.0f };
     float blk_mpk = 0.0f;
 
+    float cmix[MHP_NUM_TRACKS];
+    for (uint8_t t = 0u; t < MHP_NUM_TRACKS; ++t) {
+        cmix[t] = mhp_clampf((float)proj->tracks[t].chop_mix * 0.01f, 0.0f, 1.0f);
+    }
+
+    /* Stage 1: Mix 4 tracks into per-track weighted CHOP bus + untouched DRY bus */
     for (uint32_t i = 0u; i < frames; ++i) {
-        /* Sidechain envelope follower (fast attack, musical 95ms release) */
         if (sc_target > m->sc_env) m->sc_env += (sc_target - m->sc_env) * 0.06f;
         else m->sc_env += (sc_target - m->sc_env) * 0.0005f;
         float bass_duck = 1.0f - sc_amt * m->sc_env;
         if (bass_duck < 0.25f) bass_duck = 0.25f;
 
-        /* Sum 4 channels */
-        float sum_l = 0.0f, sum_r = 0.0f;
+        float cl = 0.0f, cr = 0.0f, dl = 0.0f, dr = 0.0f;
         for (uint8_t t = 0u; t < MHP_NUM_TRACKS; ++t) {
             m->trk_gain[t] += (target_g[t] - m->trk_gain[t]) * gain_sm;
             float g = m->trk_gain[t];
@@ -137,14 +142,31 @@ void mhp_mixer_fx_process(mhp_mixer_fx_t *m,
 
             float sl = in_l[t][i] * g * pan_l[t];
             float sr_v = in_r[t][i] * g * pan_r[t];
-            sum_l += sl;
-            sum_r += sr_v;
+            float cw = cmix[t];
+            float dw = 1.0f - cw;
+            cl += sl * cw;
+            cr += sr_v * cw;
+            dl += sl * dw;
+            dr += sr_v * dw;
 
             float a = (sl < 0.0f ? -sl : sl);
             float b = (sr_v < 0.0f ? -sr_v : sr_v);
             float p = (a > b) ? a : b;
             if (p > blk_pk[t]) blk_pk[t] = p;
         }
+        m->chop_bus_l[i] = cl;
+        m->chop_bus_r[i] = cr;
+        m->dry_bus_l[i]  = dl;
+        m->dry_bus_r[i]  = dr;
+    }
+
+    /* Stage 2: 27-Key Live CHOP Performance Engine acts strictly on chop_bus */
+    mhp_chop_process(&m->chop, m->chop_bus_l, m->chop_bus_r, frames, (float)proj->bpm);
+
+    /* Stage 3: Recombine dry_bus + chopped bus -> Global FX -> Master Glue + Limiter */
+    for (uint32_t i = 0u; i < frames; ++i) {
+        float sum_l = m->dry_bus_l[i] + m->chop_bus_l[i];
+        float sum_r = m->dry_bus_r[i] + m->chop_bus_r[i];
 
         /* FX 0: Global Filter (auto-bypassed when mix == 0) */
         if (run_flt) {
