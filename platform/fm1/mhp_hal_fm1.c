@@ -87,6 +87,19 @@ volatile struct {
     uint32_t failed;
 } mhp_boot_guard __attribute__((section(".noinit")));
 
+static void fmt_hex8(char *dst, uint32_t v)
+{
+    static const char H[16] = "0123456789ABCDEF";
+    for (int i = 7; i >= 0; --i) dst[7 - i] = H[(v >> (i * 4)) & 0xFu];
+    dst[8] = '\0';
+}
+
+static void fmt_kv_hex(char *dst, const char *label, uint32_t v)
+{
+    while (*label) *dst++ = *label++;
+    fmt_hex8(dst, v);
+}
+
 static void mhp_fm1_show_banner(const char *title, const char *sub, uint16_t bg)
 {
     mhp_gfx_t g;
@@ -106,15 +119,65 @@ static void mhp_audio_silence_dma(void)
     __asm__ volatile("csync" ::: "memory");
 }
 
-void fm1_fault(uint32_t vec, uint32_t pc, uint32_t psr, uint32_t sp, uint32_t rets)
+static void fm1_fault(const fm1_crash_t *c)
 {
-    (void)vec; (void)pc; (void)psr; (void)sp; (void)rets;
-    mhp_audio_silence_dma();
-    mhp_fm1_show_banner("MOONHOP FAULT", "REBOOTING...", 0xF800u);
-    fm1_delay_ms(1200u);
+    fm1_audio_stop();
+    if (!(FM1_LCD_SPI_CON & 1u)) (void)fm1_lcd_init();
+    fm1_lcd_backlight(1u);
+    mhp_gfx_t g;
+    char line[32];
+    const uint16_t bg = 0x8000u;
+    mhp_gfx_init(&g, g_fb);
+    mhp_gfx_fill_rect(&g, 0u, 0u, MHP_DISP_W, MHP_DISP_H, bg);
+    mhp_gfx_draw_text(&g, 16u, 12u, "MOONHOP FAULT", 0xFFFFu, bg, 2u);
+    if (c) {
+        fmt_kv_hex(line, "VEC: ", c->vec); mhp_gfx_draw_text(&g, 16u, 44u, line, 0xFFE0u, bg, 1u);
+        fmt_kv_hex(line, "PC : ", c->pc);  mhp_gfx_draw_text(&g, 16u, 62u, line, 0xFFFFu, bg, 1u);
+        fmt_kv_hex(line, "RET: ", c->rets);mhp_gfx_draw_text(&g, 16u, 80u, line, 0xFFFFu, bg, 1u);
+        fmt_kv_hex(line, "EMU: ", c->emu); mhp_gfx_draw_text(&g, 16u, 98u, line, 0x07FFu, bg, 1u);
+        fmt_kv_hex(line, "SP : ", c->sp);  mhp_gfx_draw_text(&g, 16u, 116u, line, 0xFFFFu, bg, 1u);
+    }
+    mhp_gfx_draw_text(&g, 16u, 206u, "REBOOTING...", 0xFFE0u, bg, 1u);
+    (void)fm1_lcd_blit(0u, 0u, MHP_DISP_W, MHP_DISP_H, g_fb, MHP_DISP_W * MHP_DISP_H);
+    for (uint32_t i = 0u; i < 60u; ++i) { fm1_wdt_feed(); fm1_delay_ms(50u); }
     fm1_clock_restore();
     fm1_reboot();
-    for (;;) {}
+}
+
+static uint32_t ota_now_ms(void) { return g_ms; }
+static void ota_idle(void) { fm1_wdt_feed(); }
+static int ota_in_area(uint32_t off, uint32_t n) { return FL_IN(off, n, OTA_AREA, OTA_AREA + OTA_AREA_LEN); }
+static int ota_erase(uint32_t off)
+{
+    uint32_t took = 0u;
+    if (!ota_in_area(off, 0x1000u) || (off & 0xFFFu)) return -8;
+    mhp_audio_silence_dma();
+    return fl_erase4k(off, &took);
+}
+static int ota_prog(uint32_t off, const void *p, uint32_t n)
+{
+    if (!ota_in_area(off, n)) return -8;
+    return fl_write(off, (const uint8_t *)p, n);
+}
+static int ota_fread(uint32_t off, void *p, uint32_t n) { return fl_read(off, (uint8_t *)p, n); }
+static void ota_show(uint32_t step, int32_t code)
+{
+    fm1_lcd_fill_rect(0u, 208u, 240u, 20u, 0x0000u);
+    if (step < 9u) {
+        uint32_t w = (step > 6u ? 6u : step) * 40u;
+        if (w > 0u) fm1_lcd_fill_rect(0u, 208u, w, 20u, 0xFE68u);
+    } else {
+        fm1_lcd_fill_rect(0u, 208u, 240u, 20u, code == 1 ? 0x07E0u : 0xF800u);
+    }
+}
+static void ota_commit(const uint8_t *parm)
+{
+    mhp_boot_guard.pending = 0u;
+    mhp_boot_guard.failed = 0u;
+    usb_detach();
+    fm1_delay_ms(30u);
+    fm1_clock_restore();
+    fm1_enter_update(parm);
 }
 
 void fm1_cstart(void)
@@ -151,88 +214,71 @@ void fm1_cstart(void)
 
 void fm1_alnk0_irq(void)
 {
-    uint32_t p = fm1_audio_pending();
+    uint8_t p = fm1_audio_pending();
     fm1_audio_ack_aux(p);
-    if (!(p & FM1_AUDIO_HALF)) return;
+    if (p & FM1_AUDIO_HALF) {
+        uint32_t half = fm1_audio_free_half();
+        int32_t *dst = g_dma_buf + half * FM1_HALF_WORDS;
+        if (g_audio_cb && !g_audio_muted) {
+            uint32_t t0 = fm1_ticks();
+            if (g_prev_isr_t0 != 0u) {
+                uint32_t gap = t0 - g_prev_isr_t0;
+                if (gap > g_isr_gap_max) g_isr_gap_max = gap;
+            }
+            g_prev_isr_t0 = t0;
 
-    uint32_t t0 = fm1_ticks();
-    if (g_prev_isr_t0 != 0u) {
-        uint32_t gap = t0 - g_prev_isr_t0;
-        if (gap > g_isr_gap_max) g_isr_gap_max = gap;
-    }
-    g_prev_isr_t0 = t0;
+            g_audio_cb(g_flt_buf, FM1_BLOCK_FRAMES, g_audio_user);
+            uint32_t t_dsp = fm1_ticks();
 
-    int32_t *half = fm1_audio_free_half();
-    if (g_audio_muted || !g_audio_cb) {
-        for (uint32_t i = 0u; i < FM1_HALF_WORDS; ++i) half[i] = 0;
+            const float target = g_master_target;
+            float level = g_master_current;
+            const float diff = target - level;
+            if (diff > -1e-4f && diff < 1e-4f) {
+                const float scale = 1048575.0f * target;
+                for (uint32_t i = 0u; i < FM1_BLOCK_FRAMES; ++i) {
+                    dst[2u * i]      = (int32_t)(g_flt_buf[2u * i] * scale);
+                    dst[2u * i + 1u] = (int32_t)(g_flt_buf[2u * i + 1u] * scale);
+                }
+            } else {
+                const float inc = diff * (1.0f / (float)FM1_BLOCK_FRAMES);
+                for (uint32_t i = 0u; i < FM1_BLOCK_FRAMES; ++i) {
+                    level += inc;
+                    float scale = 1048575.0f * level;
+                    dst[2u * i]      = (int32_t)(g_flt_buf[2u * i] * scale);
+                    dst[2u * i + 1u] = (int32_t)(g_flt_buf[2u * i + 1u] * scale);
+                }
+            }
+            g_master_current = target;
+            fm1_audio_ack_half();
+
+            uint32_t t_end = fm1_ticks();
+            uint32_t dt = t_end - t0;
+            uint32_t dt_dsp = t_dsp - t0;
+            uint32_t pct = dt >= 3u * FM1_PERIOD_TICKS ? 255u : (dt * 100u) / FM1_PERIOD_TICKS;
+            uint32_t pct_dsp = dt_dsp >= 3u * FM1_PERIOD_TICKS ? 255u : (dt_dsp * 100u) / FM1_PERIOD_TICKS;
+            uint32_t bin = (dt * 32u) / FM1_PERIOD_TICKS;
+            if (bin > 63u) bin = 63u;
+            g_tick_hist[bin]++;
+            g_audio_blocks++;
+            if (dt >= FM1_PERIOD_TICKS) ++g_audio_late;
+            if (pct > g_cpu_peak) g_cpu_peak = (uint8_t)(pct > 255u ? 255u : pct);
+            if (pct_dsp > g_dsp_peak) g_dsp_peak = (uint8_t)(pct_dsp > 255u ? 255u : pct_dsp);
+            g_cpu_load = (uint8_t)(pct > 255u ? 255u : pct);
+            return;
+        } else {
+            for (uint32_t i = 0u; i < FM1_HALF_WORDS; ++i) dst[i] = 0;
+        }
         fm1_audio_ack_half();
-        return;
     }
-
-    g_audio_cb(g_flt_buf, FM1_BLOCK_FRAMES, g_audio_user);
-    uint32_t t_dsp = fm1_ticks();
-
-    float g_tgt = g_master_target;
-    float g_cur = g_master_current;
-    float diff = g_tgt - g_cur;
-    if (diff < 0.0f) diff = -diff;
-
-    /* Fast path when master pot is steady (99.9% of blocks): single constant scale! */
-    if (diff < 0.0005f) {
-        g_cur = g_tgt;
-        float scale = g_cur * 8388607.0f;
-        for (uint32_t i = 0u; i < FM1_HALF_WORDS; ++i) {
-            float v = g_flt_buf[i];
-            if (v >  1.0f) v =  1.0f;
-            if (v < -1.0f) v = -1.0f;
-            half[i] = (int32_t)(v * scale);
-        }
-    } else {
-        float step = (g_tgt - g_cur) * (1.0f / (float)FM1_BLOCK_FRAMES);
-        for (uint32_t i = 0u; i < FM1_BLOCK_FRAMES; ++i) {
-            g_cur += step;
-            float scale = g_cur * 8388607.0f;
-            float vl = g_flt_buf[i * 2u];
-            float vr = g_flt_buf[i * 2u + 1u];
-            if (vl >  1.0f) vl =  1.0f; else if (vl < -1.0f) vl = -1.0f;
-            if (vr >  1.0f) vr =  1.0f; else if (vr < -1.0f) vr = -1.0f;
-            half[i * 2u]      = (int32_t)(vl * scale);
-            half[i * 2u + 1u] = (int32_t)(vr * scale);
-        }
-        g_cur = g_tgt;
-    }
-    g_master_current = g_cur;
-    fm1_audio_ack_half();
-
-    uint32_t dt = fm1_ticks() - t0;
-    uint32_t dt_dsp = t_dsp - t0;
-    if (dt >= FM1_PERIOD_TICKS) g_audio_late++;
-    g_tick_hist[g_audio_blocks & 63u] = dt;
-    g_audio_blocks++;
-
-    uint32_t pct = (dt * 100u) / FM1_PERIOD_TICKS;
-    if (pct > 255u) pct = 255u;
-    g_cpu_load = (uint8_t)pct;
-    if (g_cpu_load > g_cpu_peak) g_cpu_peak = g_cpu_load;
-
-    uint32_t dpct = (dt_dsp * 100u) / FM1_PERIOD_TICKS;
-    if (dpct > 255u) dpct = 255u;
-    if ((uint8_t)dpct > g_dsp_peak) g_dsp_peak = (uint8_t)dpct;
 }
 
 void fm1_timer5_irq(void)
 {
-    static uint8_t sub_ms = 0u, sub_usb = 0u;
+    static uint32_t sub_ms = 0u, sub_usb = 0u;
     fm1_timer5_ack();
     fm1_input_tick();
-    if (++sub_ms >= 10u) {
-        sub_ms = 0u;
-        g_ms++;
-    }
-    if (++sub_usb >= 5u) {
-        sub_usb = 0u;
-        usb_poll();
-    }
+    if (++sub_ms >= 10u) { sub_ms = 0u; g_ms++; }
+    if (++sub_usb >= 5u) { sub_usb = 0u; usb_poll(); }
 }
 
 /* ==================== HAL INTERFACE IMPLEMENTATION ==================== */
@@ -246,17 +292,16 @@ bool mhp_hal_audio_start(mhp_audio_cb_t cb, uint32_t sample_rate, uint32_t block
     g_audio_user = user;
     g_audio_muted = 0u;
     for (uint32_t i = 0u; i < 2u * FM1_HALF_WORDS; ++i) g_dma_buf[i] = 0;
-    g_audio_last_rc = fm1_audio_init_checked(g_dma_buf, 2u * FM1_HALF_WORDS, FM1_HALF_WORDS,
-                                             FM1_AUDIO_RATE, isr_alnk0, 3u);
-    return (g_audio_last_rc == 0);
+    g_audio_last_rc = fm1_audio_init_checked(g_dma_buf, sizeof(g_dma_buf) / sizeof(g_dma_buf[0]),
+                                             FM1_HALF_WORDS, FM1_AUDIO_RATE, isr_alnk0, 3u);
+    return (g_audio_last_rc == FM1_AUDIO_OK);
 }
 
 void mhp_hal_audio_stop(void)
 {
-    mhp_audio_silence_dma();
+    fm1_audio_stop();
 }
 
-/* Physical encoder map verified on FM-1 hardware */
 static const uint8_t k_enc_map[7] = { 6, 4, 0, 1, 2, 3, 5 };
 
 bool mhp_hal_input_poll(mhp_input_event_t *out_evt)
@@ -349,38 +394,59 @@ void mhp_hal_display_flush_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
 
 size_t mhp_hal_midi_send(mhp_midi_port_t port, const uint8_t *data, size_t len)
 {
-    if (!data || len == 0u) return 0u;
-    if (port == MHP_MIDI_USB) {
-        size_t sent = 0u;
-        for (size_t i = 0u; i < len; ++i) {
-            uint8_t b = data[i];
-            if (b >= 0xF8u) {
-                uint8_t pkt[4] = { 0x0Fu, b, 0u, 0u };
-                if (midi_send_raw(pkt)) sent++; else g_midi_tx_drops++;
-            }
-        }
-        return sent;
+    if (!data || len == 0u || port == MHP_MIDI_TRS) return 0u;
+    if (!usb_midi_out_ready()) { g_midi_tx_drops++; return 0u; }
+    size_t i = 0u;
+    while (i < len) {
+        uint8_t st = data[i];
+        uint32_t pkt = 0u;
+        if (st >= 0xF8u) { pkt = 0xFu | ((uint32_t)st << 8); i += 1u; }
+        else if (st >= 0x80u && st < 0xF0u) {
+            uint8_t cin = (uint8_t)(st >> 4);
+            size_t ml = (cin == 0xCu || cin == 0xDu) ? 2u : 3u;
+            if (i + ml > len) break;
+            pkt = (uint32_t)cin | ((uint32_t)st << 8) | ((uint32_t)data[i + 1u] << 16);
+            if (ml == 3u) pkt |= ((uint32_t)data[i + 2u] << 24);
+            i += ml;
+        } else break;
+        if (!midi_out_try(pkt)) { g_midi_tx_drops++; break; }
     }
-    return 0u;
+    return i;
 }
 
-size_t mhp_hal_midi_recv(mhp_midi_port_t port, uint8_t *dst, size_t max_len)
+size_t mhp_hal_midi_recv(mhp_midi_port_t port, uint8_t *buf, size_t max_len)
 {
-    if (!dst || max_len == 0u) return 0u;
-    size_t n = 0u;
+    if (!buf || max_len == 0u) return 0u;
+    size_t out = 0u;
     if (port == MHP_MIDI_USB) {
-        while (n < max_len && mi_r != mi_w) {
-            dst[n++] = mi_buf[mi_r];
-            mi_r = (uint8_t)((mi_r + 1u) & (MI_SZ - 1u));
+        while (mi_r != mi_w) {
+            uint32_t pkt = midi_in_q[mi_r % MQ];
+            uint32_t cin = pkt & 0x0Fu;
+            size_t need = (cin == 0xFu) ? 1u : ((cin == 0xCu || cin == 0xDu) ? 2u : ((cin >= 8u && cin <= 0xEu) ? 3u : 0u));
+            if (need == 0u) { mi_r++; continue; }
+            if (out + need > max_len) break;
+            buf[out++] = (uint8_t)((pkt >> 8) & 0xFFu);
+            if (need >= 2u) buf[out++] = (uint8_t)((pkt >> 16) & 0xFFu);
+            if (need >= 3u) buf[out++] = (uint8_t)((pkt >> 24) & 0xFFu);
+            RING_PUBLISH();
+            mi_r++;
         }
-    } else {
-        uint32_t w = fm1_uart1_midi_pos();
-        while (n < max_len && g_trs_r != w) {
-            dst[n++] = g_trs_ring[g_trs_r & 255u];
+        return out;
+    }
+    if (port == MHP_MIDI_TRS) {
+        uint32_t got = fm1_uart1_rx_take();
+        g_trs_w += got;
+        if (g_trs_w - g_trs_r > sizeof(g_trs_ring)) {
+            g_midi_rx_drops += (g_trs_w - g_trs_r) - (uint32_t)sizeof(g_trs_ring);
+            g_trs_r = g_trs_w - (uint32_t)sizeof(g_trs_ring);
+        }
+        while (g_trs_r != g_trs_w && out < max_len) {
+            buf[out++] = g_trs_ring[g_trs_r & (sizeof(g_trs_ring) - 1u)];
             g_trs_r++;
         }
+        return out;
     }
-    return n;
+    return 0u;
 }
 
 bool mhp_fm1_midi_consume_panic(void)
@@ -477,7 +543,8 @@ void mhp_fm1_start_irqs(void)
 
 void mhp_fm1_show_audio_err(void)
 {
-    mhp_fm1_show_banner("AUDIO INIT WARN", "CHECK CODEC", 0x8200u);
+    char sub[32]; fmt_kv_hex(sub, "RC:", (uint32_t)g_audio_last_rc);
+    mhp_fm1_show_banner("AUDIO INIT WARN", sub, 0x8200u);
     for (uint32_t i = 0u; i < 20u; ++i) { fm1_wdt_feed(); fm1_delay_ms(50u); }
 }
 
@@ -503,7 +570,6 @@ void mhp_fm1_housekeeping(void)
     static uint32_t last_wdt_ms = 0u;
     uint32_t now = g_ms;
     master_poll(now);
-    /* Feed WDT every 100 ms (avoids hammering blocking P33 serial bus -> enables fm1-live loop skip!) */
     if (now - last_wdt_ms >= 100u) {
         last_wdt_ms = now;
         fm1_wdt_feed();
@@ -535,7 +601,6 @@ void mhp_fm1_housekeeping(void)
     }
 }
 
-/* Pure RAM 1ms idle poll: yields cleanly so fm1-live skips idle cycles at >5x real time! */
 void mhp_fm1_wait_tick(void)
 {
     uint32_t t = g_ms;
