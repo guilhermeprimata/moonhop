@@ -1,6 +1,10 @@
 {
   "what": "Golden Era Hip-Hop & Boom Bap groovebox firmware for M-VAVE FM-1 (FM-1_704) with 4 tracks (Drums, Bass, Mid, Hi), 27-key CHOP remix engine, and 16-bar Hip-Hop DJ Auto-Mix.",
-  "kinds": ["synth", "hiphop", "groovebox"],
+  "kinds": [
+    "synth",
+    "hiphop",
+    "groovebox"
+  ],
   "play": "https://audiotech.projetoprimata.com/moonhop/",
-  "verify": "hub-7656c444"
+  "verify": "hub-2b20d758"
 }
