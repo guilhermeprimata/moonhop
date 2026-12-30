@@ -6,5 +6,7 @@
     "groovebox"
   ],
   "play": "https://audiotech.projetoprimata.com/moonhop/",
-  "verify": "hub-2b20d758"
+  "verify": "hub-2b20d758",
+  "image": "docs/card.png",
+  "color": "#F5C542"
 }
